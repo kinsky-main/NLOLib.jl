@@ -225,4 +225,28 @@ end
     @test_throws ArgumentError propagate(pulse, (A, kx) -> kx, nonlinear; propagation_distance = 0.1)
 end
 
+@testset "tracer edges" begin
+    RuntimeExpr = NonlinearOptics.RuntimeExpr
+    w = RuntimeExpr("w")
+    @test sprint(show, w) == "RuntimeExpr(w)"
+    @test String(w) == "w"
+    @test translate_callable((A, w) -> +w, "dispersion_factor")[1] == "w"
+    # A non-number operand on either side fails naming the operation.
+    @test_throws ArgumentError w + [1, 2]
+    @test_throws ArgumentError [1, 2] - w
+    # Two-argument functions and comparisons the VM lacks, in every operand order.
+    for fn in (mod, max, hypot), (a, b) in ((w, w), (w, 2.0), (2.0, w))
+        @test_throws ArgumentError fn(a, b)
+    end
+    for (a, b) in ((w, w), (w, 2.0), (2.0, w))
+        @test_throws ArgumentError a < b
+    end
+    # A function whose methods disagree on the names of one arity binds by
+    # position, the same as one without usable names.
+    ambiguous(A, w) = w
+    ambiguous(B::Int, v::Int) = v
+    @test NonlinearOptics._argument_names(ambiguous, 2) === nothing
+    @test translate_callable(ambiguous, "dispersion_factor")[1] == "w"
+end
+
 end

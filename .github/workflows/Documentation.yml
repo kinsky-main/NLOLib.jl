@@ -3,7 +3,8 @@ name: Documentation
 # Builds the Documenter site in docs/ and deploys it to the gh-pages branch:
 # dev/ from main, a versioned directory (and stable/) from each tag, and
 # previews/PR<n>/ from pull requests in this repository. Doctests run in
-# makedocs, on the CPU backend, against the library from nlolib_jll.
+# makedocs, on the CPU backend, against the library from nlolib_jll, or
+# from a stand-in built from CORE_REF while nlolib_jll is not registered.
 
 on:
   push:
@@ -32,6 +33,10 @@ jobs:
         with:
           version: '1'
       - uses: julia-actions/cache@v2
+      # A stand-in built from CORE_REF while nlolib_jll is not registered.
+      - uses: ./.github/actions/nlolib-jll
+        with:
+          project: docs
       - uses: julia-actions/julia-docdeploy@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

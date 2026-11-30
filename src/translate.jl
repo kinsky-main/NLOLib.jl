@@ -136,7 +136,6 @@ _real_literal(value::Real) =
 
 Return `value` as a `RuntimeExpr`, inlining numeric scalars.
 """
-_coerce(expr::RuntimeExpr, op) = expr
 _coerce(value::Number, op) = _literal(value)
 _coerce(value, op) = throw(ArgumentError(
     "$(op) received a $(typeof(value)). A runtime operator handle combines the " *
@@ -164,8 +163,8 @@ end
 
 # Declare RuntimeExpr a scalar for broadcasting, so w .^ 2 and im .* w dispatch
 # to the methods above. Without this, broadcast asks the placeholder for its
-# length. The result of broadcasting over scalars alone is a zero-dimensional
-# array, which _unwrap turns back into the expression it holds.
+# length. Broadcasting over scalars alone returns the scalar itself, so
+# (A, w) -> im .* w traces the same as (A, w) -> im * w.
 Base.broadcastable(expr::RuntimeExpr) = Ref(expr)
 
 function _binary(op::Symbol, a::RuntimeExpr, b::RuntimeExpr)
@@ -181,11 +180,10 @@ function _binary(op::Symbol, a::RuntimeExpr, b::RuntimeExpr)
     elseif op === :/
         return RuntimeExpr(
             string(_operand(a, PREC_MUL), "/", _right_operand(b, PREC_UNARY)), PREC_MUL)
-    elseif op === :^
-        return RuntimeExpr(
-            string(_operand(a, PREC_ATOM), "^", _operand(b, PREC_ATOM)), PREC_POW)
     end
-    throw(ArgumentError("unsupported runtime operator $(op)"))
+    # :^, the only other operator the loop above defines.
+    return RuntimeExpr(
+        string(_operand(a, PREC_ATOM), "^", _operand(b, PREC_ATOM)), PREC_POW)
 end
 
 Base.:-(a::RuntimeExpr) =
@@ -317,7 +315,7 @@ function _argument_names(fn, arity::Integer)
         end
         return isempty(candidates) ? nothing : candidates
     catch
-        return nothing
+        return nothing  # COV_EXCL_LINE: guards Base.method_argnames, an internal
     end
 end
 
@@ -453,7 +451,7 @@ function translate_callable(fn, context::AbstractString; constant_bindings = not
     bound = _bind_symbols(names, arity, context, symbols)
     traced = [RuntimeExpr(symbol) for symbol in bound]
 
-    result = _unwrap(fn(traced...))
+    result = fn(traced...)
 
     expression = if result isa RuntimeExpr
         result.text
@@ -501,15 +499,6 @@ function _apply_constant_bindings(expression::AbstractString, bindings)
     end
     return (text, constants)
 end
-
-"""
-    _unwrap(value)
-
-Unwrap the zero-dimensional array that broadcasting over scalars alone
-produces, so `(A, w) -> im .* w` traces the same as `(A, w) -> im * w`.
-"""
-_unwrap(value::AbstractArray{<:Any, 0}) = value[]
-_unwrap(value) = value
 
 # A %.17g literal holds only digits, '.', '-', '+' and 'e', so these two are
 # the only characters a regex would read as syntax.

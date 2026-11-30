@@ -1,0 +1,12 @@
+# Coverage is held at 100%: a pull request that leaves a line of src/
+# untested fails the codecov/project and codecov/patch checks. Lines that
+# only run on a platform without an nlolib_jll build, or guard Julia
+# internals, are marked COV_EXCL_LINE in the source with the reason.
+coverage:
+  status:
+    project:
+      default:
+        target: 100%
+    patch:
+      default:
+        target: 100%

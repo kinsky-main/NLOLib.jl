@@ -29,8 +29,9 @@ makedocs(
     ],
 )
 
+# The repository CI runs in, so the site follows a rename of the repository.
 deploydocs(
-    repo = "github.com/kinsky-main/NonlinearOptics.jl.git",
+    repo = "github.com/$(get(ENV, "GITHUB_REPOSITORY", "kinsky-main/NonlinearOptics.jl")).git",
     devbranch = "main",
     push_preview = true,
 )

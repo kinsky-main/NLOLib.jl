@@ -1,0 +1,102 @@
+name: nlolib_jll or a stand-in
+description: >-
+  Report whether General has nlolib_jll. When it does not, or when `mock` is
+  "always", build the core at CORE_REF and develop a stand-in nlolib_jll from
+  tools/mock_nlolib_jll.jl into `project`. Needs Julia set up first; Linux only.
+
+inputs:
+  project:
+    description: Julia project to develop the stand-in into
+    required: true
+  mock:
+    description: '"auto" (only while nlolib_jll is unregistered) or "always"'
+    default: auto
+  library:
+    description: An already built libnlolib to wrap instead of building the core
+    default: ''
+
+outputs:
+  registered:
+    description: '"true" when General has nlolib_jll'
+    value: ${{ steps.registry.outputs.registered }}
+  mocked:
+    description: '"true" when the stand-in was developed into the project'
+    value: ${{ steps.decide.outputs.mock }}
+
+runs:
+  using: composite
+  steps:
+    - name: Look up nlolib_jll in General
+      id: registry
+      shell: bash
+      run: |
+        set -euo pipefail
+        if curl -fsSL https://raw.githubusercontent.com/JuliaRegistries/General/master/Registry.toml \
+            | grep -q '^8757a335-3011-5484-a959-0b1f14822e82 = '; then
+          echo "registered=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "registered=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::nlolib_jll is not in General yet; using a stand-in built from CORE_REF"
+        fi
+
+    - name: Decide
+      id: decide
+      shell: bash
+      run: |
+        if [ "${{ inputs.mock }}" = "always" ] || [ "${{ steps.registry.outputs.registered }}" != "true" ]; then
+          echo "mock=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "mock=false" >> "$GITHUB_OUTPUT"
+        fi
+        echo "core_ref=$(tr -d '[:space:]' < CORE_REF)" >> "$GITHUB_OUTPUT"
+
+    # The library links the system Vulkan loader, cached or not.
+    - name: Install the Vulkan loader and glslang
+      if: steps.decide.outputs.mock == 'true' && inputs.library == ''
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libvulkan-dev glslang-tools
+
+    - name: Cache the core library
+      id: cache
+      if: steps.decide.outputs.mock == 'true' && inputs.library == ''
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/nlolib-core/lib
+        key: nlolib-core-${{ runner.os }}-${{ steps.decide.outputs.core_ref }}
+
+    - name: Check out the core
+      if: steps.decide.outputs.mock == 'true' && inputs.library == '' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/checkout@v4
+      with:
+        repository: kinsky-main/nlo-rk4ip-code
+        ref: ${{ steps.decide.outputs.core_ref }}
+        path: .nlolib-core-src
+
+    - name: Build the core library
+      if: steps.decide.outputs.mock == 'true' && inputs.library == '' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        cmake -S .nlolib-core-src -B "$RUNNER_TEMP/nlolib-core/build" \
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+          -DNLOLIB_BUILD_DOCS=OFF -DNLOLIB_BUILD_BENCHMARKS=OFF -DNLOLIB_BUILD_EXAMPLES=OFF \
+          -DNLOLIB_PYTHON_DIR=/nonexistent -DNLOLIB_MATLAB_DIR=/nonexistent -DNLOLIB_JULIA_DIR=/nonexistent
+        cmake --build "$RUNNER_TEMP/nlolib-core/build" --target nlolib --parallel
+        mkdir -p "$RUNNER_TEMP/nlolib-core/lib"
+        cp -L "$RUNNER_TEMP/nlolib-core/build/src/libnlolib.so" "$RUNNER_TEMP/nlolib-core/lib/"
+        rm -rf .nlolib-core-src
+
+    - name: Develop the stand-in nlolib_jll
+      if: steps.decide.outputs.mock == 'true'
+      shell: bash
+      env:
+        LIBRARY: ${{ inputs.library }}
+        PROJECT: ${{ inputs.project }}
+      run: |
+        set -euo pipefail
+        library="${LIBRARY:-$RUNNER_TEMP/nlolib-core/lib/libnlolib.so}"
+        julia --color=yes tools/mock_nlolib_jll.jl "$library" "$RUNNER_TEMP/nlolib_jll"
+        julia --color=yes --project="$PROJECT" -e \
+          'using Pkg; Pkg.develop([PackageSpec(path = ENV["RUNNER_TEMP"] * "/nlolib_jll"), PackageSpec(path = pwd())])'

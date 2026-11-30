@@ -10,3 +10,5 @@ output/
 *.dylib
 /docs/build/
 /docs/Manifest.toml
+*.cov
+lcov.info

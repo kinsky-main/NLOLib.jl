@@ -68,6 +68,11 @@ function runtime_functions_case()
     loaded = loaded_library_path()
     @test_throws NLOLibError load(joinpath(mktempdir(), "missing-libnlolib.so"))
     @test loaded_library_path() == loaded
+    # Once loaded, load() and load(the same path) keep the open library.
+    @test load() === nothing
+    @test load(loaded) === nothing
+    @test loaded_library_path() == loaded
+    @test_throws ArgumentError load(1)
 
     # load(path) switches to another file, and back.
     copied = joinpath(mktempdir(), basename(loaded))
@@ -84,6 +89,10 @@ function runtime_functions_case()
     @test err.status === nothing
     @test occursin("set_preferences!(NonlinearOptics.nlolib_jll, \"libnlolib_path\" =>", err.context)
     @test occursin("load(path)", err.context)
+    @test sprint(showerror, err) == "NLOLibError: " * err.context
+    @test sprint(showerror, NLOLibError("invalid_argument", "nlolib_propagate")) ==
+          "NLOLibError: nlolib_propagate (status \"invalid_argument\")"
+    @test NonlinearOptics._enum_name(NonlinearOptics._STATUSES, 99) == "unknown"
 end
 
 # The libnlolib_path preference of nlolib_jll replaces the library load() opens.
@@ -131,6 +140,10 @@ function records_case()
     @test dense.z_axis ≈ collect(range(0.0, 0.1, length = 5))
     @test dense.meta["records_written"] == 5
     @test dense.meta["preset"] == "fast"
+    accurate = propagate(pulse, zero_linear, zero_nonlinear;
+        propagation_distance = 0.1, num_records = 2, preset = "accuracy", exec_options = CPU)
+    @test accurate.meta["preset"] == "accuracy"
+    @test accurate.final ≈ pulse.samples atol = 1e-12 rtol = 1e-12
 
     # record_z: exactly those positions, including a single one.
     explicit = propagate(pulse, zero_linear, zero_nonlinear;
@@ -187,6 +200,22 @@ function physics_case()
         propagation_distance = pi / 8, num_records = 1, exec_options = CPU,
         linear_step_operator = (A, D, h) -> exp(h * D))
     @test stepped.final ≈ result.final rtol = 1e-8
+
+    # Constants bound in both operators take separate slots, the nonlinear
+    # operator's after the linear one's.
+    half_beta2 = beta2 / 2
+    both = propagate(pulse, (A, w) -> im * half_beta2 * w^2, (A, I) -> im * gamma * A * I;
+        propagation_distance = pi / 8, num_records = 1, exec_options = CPU,
+        constant_bindings = Dict("half_beta2" => half_beta2, "gamma" => gamma))
+    @test both.final ≈ result.final rtol = 1e-10
+
+    # kerr_raman with no Raman fraction is the Kerr term; a supplied response
+    # is passed through and has no weight.
+    raman = propagate(pulse, (A, w) -> im * (beta2 / 2) * w^2, (A, I) -> 0.0;
+        propagation_distance = pi / 8, num_records = 1, exec_options = CPU,
+        nonlinear_model = "kerr_raman", nonlinear_gamma = gamma, raman_fraction = 0.0,
+        raman_response_time = zeros(nt))
+    @test raman.final ≈ result.final rtol = 1e-6
 end
 
 function tensor_case()
@@ -257,6 +286,12 @@ function step_history_and_progress_case()
     end
     @test err isa PropagationAbortedError
     @test err.result.meta["status"] == "aborted"
+    @test sprint(showerror, err) == "PropagationAbortedError: propagate aborted by progress callback"
+
+    # An error thrown by the callback aborts the run and is rethrown as is.
+    @test_throws DomainError propagate(pulse, (A, w) -> im * 0.01 * w^2, zero_nonlinear;
+        propagation_distance = 0.1, num_records = 2, exec_options = CPU,
+        progress_callback = info -> throw(DomainError(info.event_type)))
 end
 
 function storage_case()

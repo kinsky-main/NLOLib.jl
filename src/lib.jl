@@ -15,7 +15,7 @@ _missing_library_error() = NLOLibError(nothing,
 # a build never reads the preference, so it is read here instead.
 function _jll_library_path()
     nlolib_jll.is_available() && return nlolib_jll.libnlolib_path
-    return Preferences.load_preference(nlolib_jll, "libnlolib_path", nothing)
+    return Preferences.load_preference(nlolib_jll, "libnlolib_path", nothing)  # COV_EXCL_LINE: platforms without a build
 end
 
 """

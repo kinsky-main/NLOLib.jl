@@ -59,6 +59,16 @@ set_preferences!(NonlinearOptics.nlolib_jll, "libnlolib_path" => "/path/to/libnl
 The CTest cases pass the library they just built to `load(path)`, so they
 ignore both `nlolib_jll`'s library and the preference.
 
+To run `Pkg.test()` the way a user's install does, through `load()` and
+`nlolib_jll`, before Yggdrasil has a build of `CORE_REF`, wrap a built library
+in a stand-in `nlolib_jll` (Linux) and develop it next to this checkout; CI does
+the same:
+
+```bash
+julia tools/mock_nlolib_jll.jl build/src/libnlolib.so /tmp/nlolib_jll
+julia --project=/tmp/env -e 'using Pkg; Pkg.develop([PackageSpec(path = "/tmp/nlolib_jll"), PackageSpec(path = ".")]); Pkg.test("NonlinearOptics"; coverage = true)'
+```
+
 ## The core pin
 
 `CORE_REF` holds one full commit SHA of the core repository. CI checks out exactly
