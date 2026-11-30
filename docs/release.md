@@ -90,7 +90,7 @@ A tag ruleset on the repository restricts creating and updating version tags
 #### What AutoMerge will say
 
 - Every dependency needs a compat entry, with an upper bound on each
-  non-standard-library one; `nlolib_jll = "~0.1.0"` is bounded.
+  non-standard-library one; `nlolib_jll = "~0.2.1"` is bounded.
 - A new package waits three days before it is merged.
 - The repository URL must end in `/NonlinearOptics.jl.git`.
 - AutoMerge installs and imports the package. `NonlinearOptics` does not open
