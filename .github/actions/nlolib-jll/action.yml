@@ -2,11 +2,14 @@ name: nlolib_jll or a stand-in
 description: >-
   Report whether General has nlolib_jll. When it does not, or when `mock` is
   "always", build the core at CORE_REF and develop a stand-in nlolib_jll from
-  tools/mock_nlolib_jll.jl into `project`. Needs Julia set up first; Linux only.
+  tools/mock_nlolib_jll.jl into `project`. Needs Julia set up first; Linux
+  (ubuntu-24.04) only.
 
 inputs:
   project:
-    description: Julia project to develop the stand-in into
+    description: >-
+      Julia project to develop the stand-in into; this package is developed
+      into it too unless it is the package's own project (".")
     required: true
   mock:
     description: '"auto" (only while nlolib_jll is unregistered) or "always"'
@@ -98,5 +101,8 @@ runs:
         set -euo pipefail
         library="${LIBRARY:-$RUNNER_TEMP/nlolib-core/lib/libnlolib.so}"
         julia --color=yes tools/mock_nlolib_jll.jl "$library" "$RUNNER_TEMP/nlolib_jll"
-        julia --color=yes --project="$PROJECT" -e \
-          'using Pkg; Pkg.develop([PackageSpec(path = ENV["RUNNER_TEMP"] * "/nlolib_jll"), PackageSpec(path = pwd())])'
+        julia --color=yes --project="$PROJECT" -e '
+          using Pkg
+          specs = [PackageSpec(path = ENV["RUNNER_TEMP"] * "/nlolib_jll")]
+          ENV["PROJECT"] == "." || push!(specs, PackageSpec(path = pwd()))
+          Pkg.develop(specs)'

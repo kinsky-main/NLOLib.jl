@@ -26,7 +26,9 @@ concurrency:
 jobs:
   docs:
     name: Build and deploy
-    runs-on: ubuntu-latest
+    # The image the core build is known to work on; the pinned glslang does not
+    # compile with the newer compiler of later images.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
