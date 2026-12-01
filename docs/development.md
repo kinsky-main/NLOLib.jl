@@ -11,9 +11,9 @@ repository, [nlo-rk4ip-code](https://github.com/kinsky-main/nlo-rk4ip-code).
 | `src/`, `Project.toml` | the package; `Project.toml` is the source of truth for the version |
 | `test/` | `runtests.jl`, plus the CTest registration in `test/CMakeLists.txt` |
 | `examples/` | a Julia project of example scripts and their `backend/` helpers |
-| `tools/` | artifact binding scripts and version check |
-| `Artifacts.toml` | committed per release; binds the published native library |
-| `CORE_REF` | the core commit the artifacts and CI are built from |
+| `tools/` | version check and core checkout helpers |
+| `CORE_REF` | the core commit releases and CI are built against |
+| `CHANGELOG.md` | one entry per release |
 
 ## Two ways to work
 
@@ -42,22 +42,43 @@ a self-contained package, with the library, to `build/julia_package`:
 ```julia
 using Pkg
 Pkg.activate("build/julia_package")
-using NLOLib
-NLOLib.load()
+Pkg.instantiate()
+using NonlinearOptics
+NonlinearOptics.load("build/julia_package/lib/libnlolib.so")
 ```
 
-To run this checkout directly against a built library, set `NLOLIB_LIBRARY` to
-its path.
+`load()` opens `nlolib_jll`'s library and `load(path)` the given file. To run
+this checkout, or anything else, against a built library by default, set the
+`libnlolib_path` preference of `nlolib_jll` and restart Julia:
+
+```julia
+using Preferences, NonlinearOptics
+set_preferences!(NonlinearOptics.nlolib_jll, "libnlolib_path" => "/path/to/libnlolib.so")
+```
+
+The CTest cases pass the library they just built to `load(path)`, so they
+ignore both `nlolib_jll`'s library and the preference.
+
+To run `Pkg.test()` the way a user's install does, through `load()` and
+`nlolib_jll`, before Yggdrasil has a build of `CORE_REF`, wrap a built library
+in a stand-in `nlolib_jll` (Linux) and develop it next to this checkout; CI does
+the same:
+
+```bash
+julia tools/mock_nlolib_jll.jl build/src/libnlolib.so /tmp/nlolib_jll
+julia --project=/tmp/env -e 'using Pkg; Pkg.develop([PackageSpec(path = "/tmp/nlolib_jll"), PackageSpec(path = ".")]); Pkg.test("NonlinearOptics"; coverage = true)'
+```
 
 ## The core pin
 
-`CORE_REF` holds one full commit SHA of the core repository. CI and the release
-workflow check out exactly that commit, so a tag here always builds the same
-native library. To move to a newer core, replace the SHA in a pull request.
+`CORE_REF` holds one full commit SHA of the core repository. CI checks out exactly
+that commit, so every build of a given revision here uses the same native
+library. To move to a newer core, replace the SHA in a pull request.
 Inside the core repository the pin is not used — the submodule builds against
 the tree it is mounted in.
 
 ## Versioning and release
 
 The package version in `Project.toml` is independent of the core version. See
-[release.md](release.md).
+[release.md](release.md): releases go out through Registrator, and TagBot creates
+the tag and GitHub release afterwards. Do not push version tags by hand.

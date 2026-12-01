@@ -1,83 +1,41 @@
 const _LIB_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
 const _LIB_PATH = Ref{String}("")
 
-function _library_filename()
-    if Sys.iswindows()
-        return "nlolib.dll"
-    elseif Sys.isapple()
-        return "libnlolib.dylib"
-    end
-    return "libnlolib.so"
-end
+const _PREFERENCE_HINT =
+    "To use a library of your own, set the nlolib_jll preference and restart Julia:\n" *
+    "    using Preferences, NonlinearOptics\n" *
+    "    set_preferences!(NonlinearOptics.nlolib_jll, \"libnlolib_path\" => \"/path/to/libnlolib.$(Libdl.dlext)\")\n" *
+    "or pass the file to load(path)."
 
-function _package_root()
-    return normpath(joinpath(@__DIR__, ".."))
-end
+_missing_library_error() = NLOLibError(nothing,
+    "nlolib_jll has no nlolib build for $(Sys.MACHINE). " * _PREFERENCE_HINT)
 
-"""
-    _artifact_library_paths()
-
-Locate the shared library inside the installed `nlolib` artifact, if the
-package has one bound for this platform and it is present in the depot.
-
-Returns an empty vector for a plain source checkout, for a platform the
-`Artifacts.toml` does not cover, and for an artifact that has not been
-downloaded, so the development paths below stay reachable.
-"""
-function _artifact_library_paths()
-    artifacts_toml = joinpath(_package_root(), "Artifacts.toml")
-    isfile(artifacts_toml) || return String[]
-
-    hash = try
-        Artifacts.artifact_hash("nlolib", artifacts_toml)
-    catch
-        nothing
-    end
-    (hash === nothing || !Artifacts.artifact_exists(hash)) && return String[]
-
-    root = Artifacts.artifact_path(hash)
-    filename = _library_filename()
-    return [joinpath(root, "lib", filename), joinpath(root, "bin", filename)]
-end
-
-function _candidate_library_paths(path::Union{Nothing, AbstractString})
-    filename = _library_filename()
-    package_root = _package_root()
-    repo_root = normpath(joinpath(package_root, ".."))
-    candidates = String[]
-
-    # An explicit path is the only candidate, so a wrong one fails rather than
-    # quietly loading a different library.
-    path === nothing || return filter(isfile, [normpath(String(path))])
-
-    env_path = get(ENV, "NLOLIB_LIBRARY", "")
-    if !isempty(env_path)
-        push!(candidates, normpath(env_path))
-    end
-
-    # The artifact is the installed distribution, so it wins over the build
-    # tree; the paths after it keep a built repo checkout working unchanged.
-    append!(candidates, _artifact_library_paths())
-
-    append!(candidates, [
-        joinpath(package_root, "lib", filename),
-        joinpath(repo_root, "python", filename),
-        joinpath(repo_root, "python", "Debug", filename),
-        joinpath(repo_root, "python", "Release", filename),
-        joinpath(repo_root, "build", "julia_package", "lib", filename)
-    ])
-
-    return unique(filter(isfile, candidates))
+# The library `load()` opens: `nlolib_jll.libnlolib_path`, which JLLWrappers
+# takes from the `libnlolib_path` preference when it is set. A platform without
+# a build never reads the preference, so it is read here instead.
+function _jll_library_path()
+    nlolib_jll.is_available() && return nlolib_jll.libnlolib_path
+    return Preferences.load_preference(nlolib_jll, "libnlolib_path", nothing)  # COV_EXCL_LINE: platforms without a build
 end
 
 """
     load(path = nothing)
 
-Load the nlolib shared library: from `path` when given, and only from there;
-otherwise from `NLOLIB_LIBRARY`, the package artifact or a built checkout, in
-that order.
-Every other function loads the library on first use, so calling `load` is only
-needed to pick a specific file. Throws `NLOLibError` when no library loads.
+Load the nlolib shared library: the file at `path` when given, otherwise the
+library of `nlolib_jll`. Every other function loads the library on first use,
+so calling `load` is only needed to pick a specific file.
+
+To use a local build everywhere, including on first use, set the
+`libnlolib_path` preference of `nlolib_jll` (read when `nlolib_jll`
+precompiles, so restart Julia after changing it):
+
+```julia
+using Preferences, NonlinearOptics
+set_preferences!(NonlinearOptics.nlolib_jll, "libnlolib_path" => "/path/to/libnlolib.so")
+```
+
+Throws `NLOLibError` when the library cannot be loaded; a failed `load(path)`
+keeps the library already loaded.
 """
 function load(path = nothing)
     path === nothing || path isa AbstractString ||
@@ -87,28 +45,23 @@ function load(path = nothing)
         return nothing
     end
 
-    candidates = _candidate_library_paths(path)
-    isempty(candidates) && throw(NLOLibError(nothing, path !== nothing ?
-        "no nlolib shared library at $(path)" :
-        "cannot locate the nlolib shared library; install NLOLib so its artifact is available, " *
-        "set NLOLIB_LIBRARY, or build the julia_stage target"))
-
-    if current != C_NULL
-        Libdl.dlclose(current)
-        _LIB_HANDLE[] = C_NULL
-        _LIB_PATH[] = ""
+    if path === nothing
+        candidate = _jll_library_path()
+        candidate === nothing && throw(_missing_library_error())
+    else
+        candidate = normpath(String(path))
+        isfile(candidate) || throw(NLOLibError(nothing, "no nlolib shared library at $(candidate)"))
     end
 
-    for candidate in candidates
-        handle = Libdl.dlopen_e(candidate)
-        if handle != C_NULL
-            _LIB_HANDLE[] = handle
-            _LIB_PATH[] = candidate
-            return nothing
-        end
-    end
+    handle = Libdl.dlopen_e(candidate)
+    handle == C_NULL && throw(NLOLibError(nothing,
+        "failed to load the nlolib shared library from $(candidate)" *
+        (path === nothing ? ". " * _PREFERENCE_HINT : "")))
 
-    throw(NLOLibError(nothing, "failed to load the nlolib shared library from: " * join(candidates, ", ")))
+    current == C_NULL || Libdl.dlclose(current)
+    _LIB_HANDLE[] = handle
+    _LIB_PATH[] = candidate
+    return nothing
 end
 
 """

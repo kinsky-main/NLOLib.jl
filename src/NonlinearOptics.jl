@@ -1,7 +1,8 @@
-module NLOLib
+module NonlinearOptics
 
-using Artifacts
+using nlolib_jll
 using Libdl
+import Preferences
 using Printf
 
 include("types.jl")

@@ -1,203 +1,121 @@
 # Julia Release Guide
 
-`NLOLib` is distributed as a registered Julia package whose native library comes
-from a [Julia artifact](https://pkgdocs.julialang.org/v1/artifacts/). The
-package itself is pure Julia; the per-platform tarballs holding `nlolib` and its
-runtime dependencies are built by
-[`.github/workflows/release-julia.yml`](../.github/workflows/release-julia.yml)
-and attached to this repository's GitHub release for the tag. The library is
-built from the core repository at the commit `CORE_REF` pins.
-
-The Vulkan + VkFFT + statically linked SQLite toolchain is why the binary is
-built here rather than through Yggdrasil/BinaryBuilder: the release matrix
-already builds all of it on the images we support.
+`NonlinearOptics` is a registered Julia package with no binaries of its own:
+the native library comes from
+[`nlolib_jll`](https://github.com/JuliaBinaryWrappers/nlolib_jll.jl), which
+[Yggdrasil](https://github.com/JuliaPackaging/Yggdrasil/tree/master/N/nlolib)
+builds from a tagged core release for every platform its dependencies cover.
 
 ## Installing
 
-Once the package is registered:
-
 ```julia
 using Pkg
-Pkg.add("NLOLib")
+Pkg.add("NonlinearOptics")
 ```
 
-`Pkg` downloads the artifact for the host platform, so nothing needs to be
-compiled and no Vulkan SDK is required. On Linux the Vulkan **loader**
-(`libvulkan.so.1`, from `libvulkan1` or a GPU driver package) must be present,
-because it is a normal shared-library dependency and deliberately not bundled —
-it belongs to the system. Windows delay-loads `vulkan-1.dll`, so it is optional
-there. Without a Vulkan driver the CPU backend runs unchanged.
-
-### From a build tree
-
-A built checkout keeps working with no artifact at all; see
-[development.md](development.md) for the build itself.
+`Pkg` installs `nlolib_jll` and its dependencies (FFTW, SQLite and the Vulkan
+loader) for the host platform. Without a Vulkan driver the CPU backend runs
+unchanged. On a platform `nlolib_jll` has no build for, or to use a build of
+your own, set the `libnlolib_path` preference of `nlolib_jll` and restart Julia:
 
 ```julia
-using Pkg
-Pkg.activate("build/julia_package")
-using NLOLib
-NLOLib.load()
+using Preferences, NonlinearOptics
+set_preferences!(NonlinearOptics.nlolib_jll, "libnlolib_path" => "/path/to/libnlolib.so")
 ```
-
-`src/lib.jl` resolves the library in this order:
-
-1. an explicit path passed to `NLOLib.load(path)`
-2. `ENV["NLOLIB_LIBRARY"]`
-3. the installed `nlolib` artifact, when `Artifacts.toml` binds one for this
-   platform and it is present in the depot
-4. the development paths — `<package>/lib`, and, when this repository is the
-   `julia/` submodule of the core repository, `../python[/Debug|/Release]` and
-   `../build/julia_package/lib`
-
-`julia_stage` does not copy `Artifacts.toml` into the staged package, so the
-staged tree always loads the library it was just built with. If you work
-directly out of a checkout that also has the artifact installed, set
-`NLOLIB_LIBRARY` to pick the build you mean.
 
 ## Releasing
 
-### 1. Tag
+A release is a registration, and there is exactly one way to make one: merge a
+version change to `main`. [`Register.yml`](../.github/workflows/Register.yml)
+asks Registrator to register it, and [`TagBot.yml`](../.github/workflows/TagBot.yml)
+tags it once General has merged it. **Nobody pushes version tags, comments
+`@JuliaRegistrator` or uploads release assets by hand.**
 
-The package version lives in `Project.toml` and is independent of the core
-library version; `CORE_REF` names the core commit the artifacts are built from.
-Nothing advances the version automatically. The tag is the bare version with no
-`v` prefix, and the workflow's `verify` job fails if the tag and `Project.toml`
-disagree: the registry records the version from `Project.toml` while the
-artifact download URLs are built from the tag.
+### 1. Prepare the version
 
-In a pull request, set the new version in `Project.toml` and, if the release
-needs a newer core, the new commit SHA in `CORE_REF`. Merge it, then tag the
-merge commit:
+In a pull request:
 
-```bash
-git tag "$(python tools/check_version.py)"
-git push origin "$(python tools/check_version.py)"
+- set the new version in `Project.toml`;
+- add its `## <version>` entry to [`CHANGELOG.md`](../CHANGELOG.md). That entry
+  becomes the release notes. A breaking release (a new major version, or a new
+  minor version below 1.0) must say "breaking" in it;
+- if the release needs a newer core, move `CORE_REF`, and move the
+  `nlolib_jll` compat bound to the JLL version Yggdrasil built from it.
+
+### 2. Register (automatic)
+
+When `ci` passes on the merge commit, `Register.yml` runs
+`tools/check_version.py --release`. It does nothing when the version is
+already registered, so merges that do not change the version release nothing.
+Otherwise it refuses, before anything reaches the registry, a version that:
+
+- is not above every version General holds for the package, **yanked ones
+  included**. A registered version can be yanked but never deleted or reused,
+  and `Pkg` installs the highest compatible version, so a release below an
+  existing one would never be the one users get. (This is the trap the MATLAB
+  toolbox hit with File Exchange ordering and the Python package with its
+  yanked PyPI versions; for Julia there is no taking a registration back.)
+- skips a version. Only the next patch, minor or major of the highest
+  registered version (`0.0.1`, `0.1.0` or `1.0.0` for the first) merges
+  automatically;
+- already has a tag;
+- has no `CHANGELOG.md` entry, or is breaking without saying so.
+
+It then checks that the package resolves from General (so `nlolib_jll` must be
+registered at a version inside the compat bound) and comments on the commit:
+
+```
+@JuliaRegistrator register
+
+Release notes:
+
+<the CHANGELOG.md entry>
 ```
 
-The workflow then, per platform (`ubuntu-24.04` and `windows-2025`, pinned):
-builds with `ENABLE_VULKAN_BACKEND=ON ENABLE_VKFFT=ON
-SQLITE_USE_FETCHCONTENT=ON`, stages `julia_stage`, packs the staged `lib/` as
-`nlolib-julia-<version>-<triplet>.tar.gz`, and computes that tarball's
-`git-tree-sha1` and `sha256`. A separate matrix of jobs then installs the
-artifact into a fresh checkout that has no build directory and runs
-`Pkg.test()` against it, so the tests can only pass if the distribution works.
-Finally the tarballs, a `SHA256SUMS`, and a generated `Artifacts.toml` are
-uploaded to the release.
+Registrator opens a pull request against `JuliaRegistries/General`. Watch its
+AutoMerge checks. Any comment there blocks the auto-merge unless it contains
+`[noblock]`. If Registrator was down, rerun `Register.yml` from the Actions tab.
 
-`workflow_dispatch` runs everything except the upload.
+### 3. Tag (automatic)
 
-### 2. Bind the artifact
+TagBot runs when JuliaTagBot comments after the registry pull request merges.
+It tags the registered commit `v<version>` and creates the GitHub release from
+the release notes, a link to `CHANGELOG.md`, and the pull requests and issues
+since the previous release. It pushes the tag with the `DOCUMENTER_KEY` deploy
+key, which triggers the documentation build for that version.
 
-An `Artifacts.toml` entry binds a `git-tree-sha1` to a download URL and a
-tarball hash, so **it cannot be written before the tarballs are published**.
-That ordering is unavoidable; what is a choice is who commits the result. This
-repository uses a two-step flow with a human in the middle rather than letting
-the workflow push to `main`:
-
-1. the tagged run publishes `Artifacts.toml` as a release asset and prints it in
-   the job summary;
-2. you reproduce it locally from the published assets and commit it.
-
-```bash
-julia tools/bind_artifacts.jl --version <version> --download \
-    --toml Artifacts.toml \
-    x86_64-linux-gnu x86_64-w64-mingw32
-```
-
-Then diff it against the asset the workflow published; they must be identical.
-Commit `Artifacts.toml` through a normal pull request.
-
-`--download` matters: gzip records a timestamp, so rebuilding a tarball from the
-same tree yields a different `sha256` even though the `git-tree-sha1` is
-unchanged. The hash that has to be recorded is the one of the asset users will
-actually fetch, which is the published file.
-
-The alternative — generating the file in the workflow and committing it back
-from CI — removes this step but gives the release workflow write access to the
-default branch, and the thing it would push is exactly the thing that decides
-what every user downloads. A reviewable commit is worth the extra step.
-
-Two details the script exists to get right:
-
-- The tree hash is the hash of the *unpacked* tarball, which is what `Pkg`
-  recomputes after downloading. `create_artifact` performs that unpack, so
-  computing the hash and installing the artifact are one operation.
-- That hash is **not** platform independent (the executable bit is not
-  represented identically everywhere), so each platform's hash is computed on
-  the platform that consumes it. The build jobs emit single-entry fragments and
-  the `bundle` job only merges them (`--merge`). The test jobs recompute the
-  hash on a different machine and fail if it differs from the published
-  fragment.
-
-### 3. Register in the General registry
-
-Nothing in this repository submits to General; the first registration is
-deliberately manual.
-
-The first version that can be registered is the first release tagged in this
-repository: the artifact URLs in `Artifacts.toml` point at this repository's
-releases, so only a tag pushed here has tarballs to bind.
-
-1. Install the [JuliaRegistrator](https://github.com/JuliaRegistries/Registrator)
-   GitHub App on `kinsky-main/NLOLib.jl`.
-2. Comment on the commit that added `Artifacts.toml`:
-
-   ```
-   @JuliaRegistrator register
-   ```
-
-   No `subdir` is needed: the package is at the repository root.
-3. Registrator opens a pull request against `JuliaRegistries/General`. Watch its
-   AutoMerge checks and respond there.
-
-Later versions repeat steps 1–2 of this guide and then the same comment on the
-new binding commit.
-
-TagBot is deliberately **not** installed. It creates `v`-prefixed tags from
-merged registry pull requests, and this repository's release workflow triggers
-on bare version tags that a human pushes; TagBot's tags would either do nothing
-or double-publish.
+A tag ruleset on the repository restricts creating and updating version tags
+(`v*`) to deploy keys, so only TagBot can make one.
 
 #### What AutoMerge will say
 
-- `Project.toml` currently has `[compat]` for `julia`, `Artifacts` and
-  `Libdl`. AutoMerge requires a compat entry for every dependency and an upper
-  bound on each non-stdlib one; there are no non-stdlib dependencies, so this is
-  already sufficient.
-- A new package waits a mandatory three days before it is merged, however
-  clean its checks are. The first registration, `1.20.1`, met every guideline
-  and was scheduled to auto-merge after that wait; the first version does not
-  have to be `0.0.1`, `0.1.0` or `1.0.0`.
-- A later version must follow the previous registered one: only the next
-  patch, minor or major auto-merges. Skipping a version leaves the pull
-  request for a General maintainer to merge by hand.
-- Any comment on the registry pull request blocks the auto-merge unless it
-  contains `[noblock]`.
-- The repository is public and GPL-2.0 licensed with a `LICENSE` file at the
-  root, which satisfies the license check.
-- AutoMerge installs and imports the package on its own runners. `NLOLib` does
-  not open the library at precompile time — `load()` is explicit — so the import
-  succeeds on platforms the artifact does not cover.
+- Every dependency needs a compat entry, with an upper bound on each
+  non-standard-library one; `nlolib_jll = "~0.2.1"` is bounded.
+- A new package waits three days before it is merged.
+- The repository URL must end in `/NonlinearOptics.jl.git`.
+- AutoMerge installs and imports the package. `NonlinearOptics` does not open
+  the library while precompiling (`load()` is explicit), so the import succeeds
+  on platforms `nlolib_jll` does not cover.
 
-#### Version numbering
+## Continuous integration
 
-The version is frozen between releases and advances only when someone edits
-`Project.toml`. **A registered Julia package depends on that.** The reason is
-step 2: the binding commit records a `git-tree-sha1` and a URL that both name
-the version its tag published. If anything bumped the version as that commit
-landed, the commit would declare one version in `Project.toml` while binding
-the artifact of another, and the next tag would publish a package whose
-artifact URL points at the previous release's assets. `Pkg` would install it
-and fail on a hash mismatch, or worse, succeed with the wrong binary.
+| Workflow | Runs | Does |
+| --- | --- | --- |
+| `ci.yml` `test` | pushes to `main`, pull requests | builds the core at `CORE_REF`, runs the CTest cases, then the package tests through a stand-in `nlolib_jll` wrapping that build (`tools/mock_nlolib_jll.jl`), and uploads coverage |
+| `ci.yml` `test-jll` | same | the package tests against the registered `nlolib_jll` on Linux, macOS and Windows and Julia 1.10, 1 and pre; skipped with a notice until `nlolib_jll` is registered |
+| `Documentation.yml` | pushes, tags, pull requests | builds the Documenter site (with the stand-in while `nlolib_jll` is unregistered) and deploys it to `gh-pages` |
+| `Register.yml` | `ci` passing on `main` | the release gate above |
+| `TagBot.yml` | JuliaTagBot comments | tags registered versions |
 
-A registry version can also never be reused and must increase monotonically.
+Coverage is held at 100% of `src/` (`codecov.yml`). A line that only runs on a
+platform without an `nlolib_jll` build, or that guards a Julia internal, is
+marked `COV_EXCL_LINE` with its reason.
 
 ## Files
 
-- `.github/workflows/release-julia.yml` — build, test, publish
-- `tools/bind_artifacts.jl` — writes and merges `Artifacts.toml`
-- `tools/check_artifact_load.jl` — fails unless the library loaded from
-  the artifact
-- `Artifacts.toml` — committed per release, generated by the above
-- `CORE_REF` — the core commit the artifacts are built from
+- `.github/workflows/Register.yml`: the release gate and Registrator trigger
+- `.github/workflows/TagBot.yml`: tags and releases registered versions
+- `.github/actions/nlolib-jll`: the stand-in `nlolib_jll` for CI
+- `tools/check_version.py`: the version checks
+- `CHANGELOG.md`: one entry per release
+- `CORE_REF`: the core commit CI builds against

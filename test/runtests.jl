@@ -1,5 +1,5 @@
 using Test
-using NLOLib
+using NonlinearOptics
 
 const CPU = ExecutionOptions(backend_type = "cpu", fft_backend = "fftw")
 
@@ -11,9 +11,17 @@ end
 zero_linear(A, w) = 0.0
 zero_nonlinear(A, I) = 0.0
 
+const JLL = NonlinearOptics.nlolib_jll
+
 function runtime_functions_case()
-    load()
-    @test !isempty(loaded_library_path())
+    # ctest passes the library it just built; Pkg.test uses nlolib_jll's.
+    if isempty(ARGS)
+        load()
+        @test loaded_library_path() == JLL.libnlolib_path
+    else
+        load(ARGS[1])
+        @test loaded_library_path() == normpath(ARGS[1])
+    end
     @test storage_is_available() isa Bool
 
     limits = query_runtime_limits()
@@ -60,6 +68,50 @@ function runtime_functions_case()
     loaded = loaded_library_path()
     @test_throws NLOLibError load(joinpath(mktempdir(), "missing-libnlolib.so"))
     @test loaded_library_path() == loaded
+    # Once loaded, load() and load(the same path) keep the open library.
+    @test load() === nothing
+    @test load(loaded) === nothing
+    @test loaded_library_path() == loaded
+    @test_throws ArgumentError load(1)
+
+    # load(path) switches to another file, and back.
+    copied = joinpath(mktempdir(), basename(loaded))
+    cp(loaded, copied)
+    load(copied)
+    @test loaded_library_path() == copied
+    @test query_runtime_limits() isa RuntimeLimits
+    load(loaded)
+    @test loaded_library_path() == loaded
+
+    # Without a build for the platform, load() names the preference to set.
+    err = NonlinearOptics._missing_library_error()
+    @test err isa NLOLibError
+    @test err.status === nothing
+    @test occursin("set_preferences!(NonlinearOptics.nlolib_jll, \"libnlolib_path\" =>", err.context)
+    @test occursin("load(path)", err.context)
+    @test sprint(showerror, err) == "NLOLibError: " * err.context
+    @test sprint(showerror, NLOLibError("invalid_argument", "nlolib_propagate")) ==
+          "NLOLibError: nlolib_propagate (status \"invalid_argument\")"
+    @test NonlinearOptics._enum_name(NonlinearOptics._STATUSES, 99) == "unknown"
+end
+
+# The libnlolib_path preference of nlolib_jll replaces the library load() opens.
+# It is set in a stacked environment of a child process, so the depot and this
+# project are left alone.
+function preference_case()
+    JLL.is_available() || return
+    library = joinpath(mktempdir(), basename(JLL.libnlolib_path))
+    cp(JLL.libnlolib_path, library)
+    prefs_env = mktempdir()
+    write(joinpath(prefs_env, "Project.toml"),
+          "[deps]\nnlolib_jll = \"$(Base.PkgId(JLL).uuid)\"\n")
+    write(joinpath(prefs_env, "LocalPreferences.toml"),
+          "[nlolib_jll]\nlibnlolib_path = $(repr(library))\n")
+    sep = Sys.iswindows() ? ";" : ":"
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project())
+           -e "using NonlinearOptics; load(); print(loaded_library_path())"`
+    load_path = join(unique(["@", prefs_env, LOAD_PATH...]), sep)
+    @test readchomp(addenv(cmd, "JULIA_LOAD_PATH" => load_path)) == library
 end
 
 function records_case()
@@ -88,6 +140,10 @@ function records_case()
     @test dense.z_axis ≈ collect(range(0.0, 0.1, length = 5))
     @test dense.meta["records_written"] == 5
     @test dense.meta["preset"] == "fast"
+    accurate = propagate(pulse, zero_linear, zero_nonlinear;
+        propagation_distance = 0.1, num_records = 2, preset = "accuracy", exec_options = CPU)
+    @test accurate.meta["preset"] == "accuracy"
+    @test accurate.final ≈ pulse.samples atol = 1e-12 rtol = 1e-12
 
     # record_z: exactly those positions, including a single one.
     explicit = propagate(pulse, zero_linear, zero_nonlinear;
@@ -144,6 +200,22 @@ function physics_case()
         propagation_distance = pi / 8, num_records = 1, exec_options = CPU,
         linear_step_operator = (A, D, h) -> exp(h * D))
     @test stepped.final ≈ result.final rtol = 1e-8
+
+    # Constants bound in both operators take separate slots, the nonlinear
+    # operator's after the linear one's.
+    half_beta2 = beta2 / 2
+    both = propagate(pulse, (A, w) -> im * half_beta2 * w^2, (A, I) -> im * gamma * A * I;
+        propagation_distance = pi / 8, num_records = 1, exec_options = CPU,
+        constant_bindings = Dict("half_beta2" => half_beta2, "gamma" => gamma))
+    @test both.final ≈ result.final rtol = 1e-10
+
+    # kerr_raman with no Raman fraction is the Kerr term; a supplied response
+    # is passed through and has no weight.
+    raman = propagate(pulse, (A, w) -> im * (beta2 / 2) * w^2, (A, I) -> 0.0;
+        propagation_distance = pi / 8, num_records = 1, exec_options = CPU,
+        nonlinear_model = "kerr_raman", nonlinear_gamma = gamma, raman_fraction = 0.0,
+        raman_response_time = zeros(nt))
+    @test raman.final ≈ result.final rtol = 1e-6
 end
 
 function tensor_case()
@@ -214,6 +286,12 @@ function step_history_and_progress_case()
     end
     @test err isa PropagationAbortedError
     @test err.result.meta["status"] == "aborted"
+    @test sprint(showerror, err) == "PropagationAbortedError: propagate aborted by progress callback"
+
+    # An error thrown by the callback aborts the run and is rethrown as is.
+    @test_throws DomainError propagate(pulse, (A, w) -> im * 0.01 * w^2, zero_nonlinear;
+        propagation_distance = 0.1, num_records = 2, exec_options = CPU,
+        progress_callback = info -> throw(DomainError(info.event_type)))
 end
 
 function storage_case()
@@ -295,7 +373,7 @@ function errors_case()
     # C calls go through directly.
     for (code, name) in ((1, "invalid_argument"), (2, "allocation_failed"), (3, "not_implemented"))
         err = try
-            NLOLib._check_status(code, "nlolib_propagate")
+            NonlinearOptics._check_status(code, "nlolib_propagate")
             nothing
         catch exc
             exc
@@ -304,12 +382,13 @@ function errors_case()
         @test err.status == name
         @test err.context == "nlolib_propagate"
     end
-    @test NLOLib._check_status(0, "nlolib_propagate") === nothing
+    @test NonlinearOptics._check_status(0, "nlolib_propagate") === nothing
 end
 
-@testset "NLOLib Julia wrapper" begin
-    @test sizeof(NLOLib.NLOComplex) == 16
+@testset "NonlinearOptics Julia wrapper" begin
+    @test sizeof(NonlinearOptics.NLOComplex) == 16
     runtime_functions_case()
+    preference_case()
     records_case()
     physics_case()
     tensor_case()

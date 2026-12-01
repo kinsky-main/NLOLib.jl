@@ -46,9 +46,6 @@ struct NLOComplex
     im::Cdouble
 end
 
-NLOComplex(z::Complex) = NLOComplex(real(z), imag(z))
-Base.convert(::Type{ComplexF64}, z::NLOComplex) = ComplexF64(z.re, z.im)
-
 struct PropagationParams
     starting_step_size::Cdouble
     max_step_size::Cdouble
@@ -306,18 +303,8 @@ function _enum_name(table::Dict{String, Cint}, code::Integer)
 end
 
 _zero_chars(::Val{N}) where {N} = ntuple(_ -> Cchar(0), N)
-_zero_constants() = ntuple(_ -> 0.0, RUNTIME_OPERATOR_CONSTANTS_MAX)
 
-PropagationParams() = PropagationParams(0.0, 0.0, 0.0, 0.0, 0.0)
-TimeGrid() = TimeGrid(0, 0.0, 0.0, C_NULL)
-FrequencyGrid() = FrequencyGrid(C_NULL)
-SpatialGrid() = SpatialGrid(0, 0, 1.0, 1.0, C_NULL, C_NULL, C_NULL, C_NULL)
 Tensor3DDesc() = Tensor3DDesc(0, 0, 0, TENSOR_LAYOUT_XYT_T_FAST)
-RuntimeOperatorParams() = RuntimeOperatorParams(
-    C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL,
-    NONLINEAR_MODEL_EXPR, 0.0, 0.0, 0.0, 0.0, 0.0, C_NULL, 0, 0, _zero_constants()
-)
-SimulationConfig() = SimulationConfig(PropagationParams(), Tensor3DDesc(), TimeGrid(), FrequencyGrid(), SpatialGrid())
 VulkanBackendConfig() = VulkanBackendConfig(C_NULL, C_NULL, C_NULL, 0, C_NULL, 0, 0)
 CRuntimeLimits() = CRuntimeLimits(0, 0, 0, 0, 0, 0)
 CStorageResult() = CStorageResult(_zero_chars(Val(STORAGE_RUN_ID_MAX)), 0, 0, 0, 0, 0)

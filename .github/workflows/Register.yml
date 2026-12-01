@@ -1,0 +1,82 @@
+name: Register
+
+# The only way a version is released. When ci passes on a push to main, this
+# checks the version in Project.toml with tools/check_version.py --release and,
+# if it is a new, valid next version, comments `@JuliaRegistrator register` on
+# that commit with its CHANGELOG.md entry as release notes. Registrator opens
+# the General pull request; once it merges, TagBot.yml tags the commit. Nobody
+# pushes version tags or triggers Registrator by hand.
+#
+# A version already in General is skipped, so pushes that do not change the
+# version register nothing. A version that would sort below a registered one
+# (yanked ones included), skip a version, reuse a tag or lack a CHANGELOG.md
+# entry fails here instead of reaching the registry, where it could never be
+# taken back.
+#
+# workflow_dispatch reruns the gate on the head of main, e.g. after Registrator
+# was unavailable.
+
+on:
+  workflow_run:
+    workflows:
+      - ci
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write   # commit comments
+
+concurrency:
+  group: register
+  cancel-in-progress: false
+
+jobs:
+  register:
+    name: Register the version
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0   # tags, for the no-tag-before-registration check
+
+      - name: Check the version
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          decision="$(python3 tools/check_version.py --release "$RUNNER_TEMP/notes.md")"
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+          echo "version=$(python3 tools/check_version.py)" >> "$GITHUB_OUTPUT"
+          echo "Decision: $decision"
+
+      - uses: julia-actions/setup-julia@v2
+        if: steps.gate.outputs.decision == 'register'
+        with:
+          version: '1'
+
+      # AutoMerge installs the package from General; a dependency that is not
+      # registered, or has no version inside its compat bound, fails there.
+      - name: Resolve the dependencies from General
+        if: steps.gate.outputs.decision == 'register'
+        run: julia --color=yes -e 'using Pkg; Pkg.activate(; temp = true); Pkg.develop(path = ".")'
+
+      - name: Trigger Registrator
+        if: steps.gate.outputs.decision == 'register'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          VERSION: ${{ steps.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          body="$(printf '@JuliaRegistrator register\n\nRelease notes:\n\n%s\n' "$(cat "$RUNNER_TEMP/notes.md")")"
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/comments" -f body="$body" --jq .html_url
+          echo "Requested registration of ${VERSION} at ${SHA}" >> "$GITHUB_STEP_SUMMARY"

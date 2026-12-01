@@ -1,4 +1,9 @@
-# NLOLib.jl
+# NonlinearOptics.jl
+
+[![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://kinsky-main.github.io/NonlinearOptics.jl/stable/)
+[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://kinsky-main.github.io/NonlinearOptics.jl/dev/)
+[![CI](https://github.com/kinsky-main/NonlinearOptics.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kinsky-main/NonlinearOptics.jl/actions/workflows/ci.yml)
+[![Coverage](https://codecov.io/gh/kinsky-main/NonlinearOptics.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/kinsky-main/NonlinearOptics.jl)
 
 Julia package for the nlolib nonlinear-optics runtime: a split-step (RK4IP)
 propagator for pulses and beams in nonlinear media, with a CPU backend and an
@@ -8,7 +13,7 @@ optional Vulkan GPU backend.
 
 ```julia
 using Pkg
-Pkg.add("NLOLib")
+Pkg.add("NonlinearOptics")
 ```
 
 The native library and its runtime dependencies arrive as a Julia artifact, so
@@ -26,7 +31,7 @@ propagates a second-order soliton (`D(w) = i*(beta2/2)*w^2`,
 input shape:
 
 ```julia
-using NLOLib
+using NonlinearOptics
 
 beta2, gamma = -1.0, 1.0
 nt, dt = 1024, 0.02
@@ -77,8 +82,15 @@ functions `load`, `loaded_library_path`, `query_runtime_limits`,
 `read_log_buffer` / `clear_log_buffer` / `set_progress_*` controls and the
 `perf_profile_*` counters. Each has a docstring.
 
-`load()` resolves the library from `ENV["NLOLIB_LIBRARY"]`, then the installed
-artifact, then a build tree; `load(path)` uses that file only.
+`load()` opens the library that `nlolib_jll` provides; `load(path)` opens that
+file instead. To run everything against a local build, set the `libnlolib_path`
+preference of `nlolib_jll`, which is written to `LocalPreferences.toml` and
+takes effect after restarting Julia:
+
+```julia
+using Preferences, NonlinearOptics
+set_preferences!(NonlinearOptics.nlolib_jll, "libnlolib_path" => "/path/to/libnlolib.so")
+```
 
 ## Examples
 
@@ -97,15 +109,17 @@ julia --project=examples examples/quickstart.jl
 
 ## Documentation
 
-- [Full documentation and API reference](https://kinsky-main.github.io/nlo-rk4ip-code/)
-- [Binding guide](docs/guide.md), including
-  [upgrading from 1.x](docs/guide.md#upgrading-from-1x) (2.0.0 breaks 1.x code)
+- [Documentation and API reference](https://kinsky-main.github.io/NonlinearOptics.jl/stable/)
+  ([development version](https://kinsky-main.github.io/NonlinearOptics.jl/dev/)), built from [`docs/src/`](docs/src)
+- [Binding guide](docs/src/guide.md), including
+  [upgrading from 1.x](docs/src/guide.md#upgrading-from-1x) (2.0.0 breaks 1.x code)
+- [Core library documentation](https://kinsky-main.github.io/nlo-rk4ip-code/)
 - [Working on the package itself](docs/development.md) and
   [releasing](docs/release.md)
 
 ## Links
 
-- Source and issues: https://github.com/kinsky-main/NLOLib.jl
+- Source and issues: https://github.com/kinsky-main/NonlinearOptics.jl
 - Core C library: https://github.com/kinsky-main/nlo-rk4ip-code
 
 ## License

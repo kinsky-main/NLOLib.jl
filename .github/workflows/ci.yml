@@ -1,7 +1,12 @@
 name: ci
 
-# Builds the core library at the revision CORE_REF pins, with this checkout as
-# its Julia binding, and runs the package tests against it. The runners have no
+# Two jobs. `test` builds the core library at the revision CORE_REF pins, with
+# this checkout as its Julia binding, and runs the package tests against it.
+# It also runs them through load() with a stand-in nlolib_jll wrapping that
+# build (tools/mock_nlolib_jll.jl) and uploads the coverage. `test-jll` runs the
+# same tests as a user installs the package, with the library from the
+# registered nlolib_jll, across Julia versions and operating systems; until
+# nlolib_jll is registered it is skipped with a notice. The runners have no
 # GPU; test/runtests.jl pins the CPU backend for every propagation.
 
 on:
@@ -75,8 +80,84 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
+      # The package depends on nlolib_jll, which General may not have a build
+      # of CORE_REF in: wrap the library just built in a stand-in nlolib_jll
+      # and develop it into this project, so both the CTest case and Pkg.test
+      # resolve. Pkg.test goes through load() and nlolib_jll the way a user's
+      # install does, and is where coverage comes from.
+      - name: Find the built library
+        id: library
+        run: echo "path=$(find "$GITHUB_WORKSPACE/build" -name libnlolib.so -print -quit)" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/nlolib-jll
+        with:
+          project: .
+          mock: always
+          library: ${{ steps.library.outputs.path }}
+
       # test_julia_example_soliton is left to local runs: it instantiates the
       # plotting stack the examples use, which takes longer than everything
       # else in this job put together.
       - name: Run the Julia tests
         run: ctest --test-dir build --build-config Release --output-on-failure -R '^test_julia_api_smoke$'
+
+      - name: Run the package tests with coverage
+        run: julia --color=yes --project=. -e 'using Pkg; Pkg.test(coverage = true)'
+
+      - uses: julia-actions/julia-processcoverage@v1
+
+      # The organisation accepts tokenless uploads, so no CODECOV_TOKEN.
+      - uses: codecov/codecov-action@v5
+        with:
+          files: lcov.info
+          disable_search: true
+          flags: core-ref
+          fail_ci_if_error: false
+
+  test-jll:
+    name: Julia ${{ matrix.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version:
+          - '1.10'  # the julia compat floor in Project.toml
+          - '1'
+          - 'pre'
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Until Yggdrasil's nlolib_jll is registered the package cannot resolve
+      # here; the job passes with a notice and the test job above covers it.
+      - name: Look up nlolib_jll in General
+        id: registry
+        shell: bash
+        run: |
+          if curl -fsSL https://raw.githubusercontent.com/JuliaRegistries/General/master/Registry.toml \
+              | grep -q '^8757a335-3011-5484-a959-0b1f14822e82 = '; then
+            echo "registered=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::nlolib_jll is not in General yet; skipping the registered-JLL tests"
+          fi
+      - uses: julia-actions/setup-julia@v2
+        if: steps.registry.outputs.registered == 'true'
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v2
+        if: steps.registry.outputs.registered == 'true'
+      - uses: julia-actions/julia-buildpkg@v1
+        if: steps.registry.outputs.registered == 'true'
+      - uses: julia-actions/julia-runtest@v1
+        if: steps.registry.outputs.registered == 'true'
+      - uses: julia-actions/julia-processcoverage@v1
+        if: steps.registry.outputs.registered == 'true'
+      - uses: codecov/codecov-action@v5
+        if: steps.registry.outputs.registered == 'true'
+        with:
+          files: lcov.info
+          disable_search: true
+          flags: nlolib-jll
+          fail_ci_if_error: false
